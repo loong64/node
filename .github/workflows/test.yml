@@ -1,0 +1,79 @@
+name: Node.js test build job
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Node.js version'
+        required: true
+        default: 'v26.0.0'
+
+jobs:
+  build-custom:
+    name: Build Node.js ${{ github.event.inputs.version }} ${{ matrix.binaries }}
+    runs-on: ubuntu-latest
+    env:
+      version: ${{ github.event.inputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ['node']
+        binaries: ['gnu', 'musl']
+
+    steps:
+      - name: Check version
+        run: |
+          echo "Node.js current version: ${version}, latest: ${latest_version}"
+
+          major_version=$(echo $version | sed 's/^v//' | cut -d '.' -f 1)
+          echo "major_version=${major_version}" >> $GITHUB_ENV
+
+      - uses: actions/checkout@v6
+        with:
+          path: main
+
+      - uses: actions/checkout@v6
+        with:
+          repository: loong64/node-unofficial-builds
+          path: unofficial-builds
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Restore Cache
+        id: cache-restore
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/workdir/.ccache
+          key: ${{ matrix.name }}-${{ matrix.binaries }}-v${{ env.major_version }}-
+
+      - name: Set Cache
+        run: |
+          mkdir -p ${{ github.workspace }}/workdir/staging
+          sudo chmod -R 777 ${{ github.workspace }}/workdir/staging
+          sudo chown -R 1000:docker ${{ github.workspace }}/workdir/staging
+
+      - name: Build node.js
+        run: |
+          mkdir -p ${{ github.workspace }}/dist
+          ./bin/local_build.sh -r loong64-${{ matrix.binaries }} -v ${{ env.version }} -w ${{ github.workspace }}/workdir
+          cp -f ${{ github.workspace }}/workdir/staging/release/${{ env.version }}/* ${{ github.workspace }}/dist/
+          if [ ${{ matrix.binaries }} = "gnu" ]; then
+            cp -f ${{ github.workspace }}/workdir/staging/src/${{ env.version }}/* ${{ github.workspace }}/dist/
+          fi
+        working-directory: unofficial-builds
+
+      - name: Save Cache
+        if: always() && env.create == '1'
+        id: cache-save
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ github.workspace }}/workdir/.ccache
+          key: ${{ matrix.name }}-${{ matrix.binaries }}-v${{ env.major_version }}-${{ github.run_id }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-${{ env.version }}-linux-loong64-${{ matrix.binaries }}
+          path: ${{ github.workspace }}/dist/*
